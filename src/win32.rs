@@ -1,28 +1,20 @@
-//! # Windows 原生窗口辅助
-//!
-//! gpui 目前没有公开“隐藏窗口 / 拦截最小化 / 暴露 HWND”的 API，
-//! 因此这里通过窗口标题找到原生 HWND，再用 Win32 API 实现托盘应用
-//! 需要的几个能力：
-//!
-//! - [`hide_window`] / [`show_window`]：最小化到托盘 & 从托盘恢复；
-//! - [`ensure_single_instance`]：单实例保护（已有实例时置前其窗口后退出）；
-//! - [`hook_minimize_to_tray`]：子类化窗口过程，把“最小化”改成“隐藏到托盘”
-//!   （gpui 的原生最小化只会缩到任务栏，不会进托盘）；
-//! - 关闭按钮的拦截不需要 Win32：gpui 提供 `on_window_should_close`，
-//!   返回 false 即可阻止窗口销毁（见 app.rs）。
+//! Windows single-instance and tray window behavior.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, FindWindowW, IsIconic, IsWindowVisible, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, HWND_TOP, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, WM_SYSCOMMAND,
+    CallWindowProcW, FindWindowW, GWLP_WNDPROC, HWND_TOP, IsIconic, IsWindowVisible,
+    SIZE_MINIMIZED, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_SIZE,
+    WM_SYSCOMMAND,
 };
+use windows::core::PCWSTR;
 
 use crate::events::{AppEvent, EventTx};
 
@@ -30,7 +22,7 @@ use crate::events::{AppEvent, EventTx};
 const SC_MINIMIZE: usize = 0xF020;
 
 /// 事件发送端（main.rs 启动时注册），用于把“窗口已隐藏”通知给 UI 主循环。
-/// 窗口子类化过程是静态函数，拿不到任何 gpui 上下文，只能走全局通道。
+/// 窗口子类化过程是静态函数，拿不到任何 NSH 上下文，只能走全局通道。
 static EVENT_TX: OnceLock<EventTx> = OnceLock::new();
 
 /// 注册事件发送端（在创建窗口之前调用一次）
@@ -49,11 +41,7 @@ pub fn notify_hidden() {
 fn find_window(title: &str) -> Option<HWND> {
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) }.ok()?;
-    if hwnd.is_invalid() {
-        None
-    } else {
-        Some(hwnd)
-    }
+    if hwnd.is_invalid() { None } else { Some(hwnd) }
 }
 
 /// 单实例互斥体名（会话级命名，本程序专用即可）
@@ -95,7 +83,9 @@ fn activate_existing_window(title: &str) {
 /// 隐藏窗口（最小化到托盘）
 pub fn hide_window(title: &str) {
     if let Some(hwnd) = find_window(title) {
-        unsafe { let _ = ShowWindow(hwnd, SW_HIDE); };
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        };
     }
 }
 
@@ -105,12 +95,11 @@ pub fn show_window(title: &str) {
         return;
     };
     unsafe {
-        if IsWindowVisible(hwnd).as_bool() {
-            // 可见但可能被最小化：还原
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-        } else {
+        // A direct ShowWindow(SW_MINIMIZE) leaves a hidden window iconic too.
+        // Restore that state before showing it, regardless of WS_VISIBLE.
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
         // 提到最前并抢焦点（托盘点击来自用户输入，SetForegroundWindow 可用）
@@ -138,8 +127,21 @@ unsafe extern "system" fn tray_subclass_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
+        if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETMINMAXINFO {
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
+            let bounds =
+                &mut *(lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::MINMAXINFO);
+            bounds.ptMinTrackSize.x = 520 * dpi / 96;
+            bounds.ptMinTrackSize.y = 390 * dpi / 96;
+            return LRESULT(0);
+        }
         // WM_SYSCOMMAND 的 wparam 低 4 位是系统内部使用位，需屏蔽后再比较
-        if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_MINIMIZE {
+        // NSH's custom caption button calls ShowWindow(SW_MINIMIZE) directly,
+        // bypassing WM_SYSCOMMAND. Catch the resulting state change as well.
+        if msg == WM_CLOSE
+            || (msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_MINIMIZE)
+            || (msg == WM_SIZE && wparam.0 == SIZE_MINIMIZED as usize)
+        {
             let _ = ShowWindow(hwnd, SW_HIDE);
             notify_hidden();
             return LRESULT(0);
@@ -162,19 +164,107 @@ unsafe extern "system" fn tray_subclass_proc(
 ///
 /// 必须在窗口创建后、且在主线程上调用一次。
 /// 实现方式是经典的“窗口子类化”：替换 GWLP_WNDPROC 并保存旧过程，
-/// 我们处理完关心的消息后，把剩余消息转发回旧过程，gpui 感知不到差别。
+/// 我们处理完关心的消息后，把剩余消息转发回旧过程，NSH 感知不到差别。
 pub fn hook_minimize_to_tray(title: &str) -> bool {
     let Some(hwnd) = find_window(title) else {
         eprintln!("[win32] 未找到窗口，无法拦截最小化: {title}");
         return false;
     };
-    let prev = unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, tray_subclass_proc as *const () as isize)
-    };
+    let prev =
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, tray_subclass_proc as *const () as isize) };
     if prev == 0 {
         eprintln!("[win32] SetWindowLongPtrW 失败，最小化将只缩到任务栏");
         return false;
     }
     ORIGINAL_WNDPROC.store(prev, Ordering::Relaxed);
     true
+}
+
+static COUNTDOWN_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+unsafe extern "system" fn countdown_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CLOSE {
+        if let Some(tx) = EVENT_TX.get() {
+            let _ = tx.unbounded_send(AppEvent::CountdownAction(
+                crate::events::CountdownChoice::Cancel,
+            ));
+        }
+        return LRESULT(0);
+    }
+    // The warning must remain visible until the user chooses an action.
+    if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_MINIMIZE {
+        return LRESULT(0);
+    }
+    unsafe {
+        CallWindowProcW(
+            Some(std::mem::transmute::<
+                isize,
+                unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+            >(COUNTDOWN_WNDPROC.load(Ordering::Relaxed))),
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+        )
+    }
+}
+pub fn hook_countdown(hwnd: HWND) -> bool {
+    let old =
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, countdown_proc as *const () as isize) };
+    COUNTDOWN_WNDPROC.store(old, Ordering::Relaxed);
+    old != 0
+}
+
+/// Apply the application icon and center the native window before its first show.
+pub fn prepare_window(hwnd: HWND, warning: bool) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::RECT, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
+    };
+    unsafe {
+        let module = GetModuleHandleW(None)?;
+        let icon = LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)))?;
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(1)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(0)),
+            Some(LPARAM(icon.0 as isize)),
+        );
+        if warning {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & !WS_CAPTION.0;
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_STYLE,
+                (style & !(WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX).0) as isize,
+            );
+        }
+        let mut work = RECT::default();
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut work as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )?;
+        let mut bounds = RECT::default();
+        GetWindowRect(hwnd, &mut bounds)?;
+        SetWindowPos(
+            hwnd,
+            None,
+            work.left + (work.right - work.left - bounds.right + bounds.left) / 2,
+            work.top + (work.bottom - work.top - bounds.bottom + bounds.top) / 2,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )?;
+    }
+    Ok(())
 }

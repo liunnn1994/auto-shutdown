@@ -41,12 +41,21 @@ pub enum CountdownChoice {
 /// 发往 UI 主循环的事件
 #[derive(Debug)]
 pub enum AppEvent {
+    Scan,
+    Test(String),
+    StartMonitoring(String),
+    SaveSettings(String, String),
+    ToggleAutostart(bool),
     /// 收到本轮挑战的有效认证应答
     HeartbeatOk,
     /// 最新一轮认证失败，但尚未达到失联关机阈值
-    HeartbeatUnconfirmed { detail: String },
+    HeartbeatUnconfirmed {
+        detail: String,
+    },
     /// 超过阈值未收到认证应答，按失联策略处理
-    HeartbeatLost { detail: String },
+    HeartbeatLost {
+        detail: String,
+    },
     /// 无线广播扫描完成
     ScanFinished(Result<Vec<Device>, String>),
     /// 手动“测试”完成

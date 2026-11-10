@@ -24,10 +24,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod assets;
 mod autostart;
-mod countdown;
 mod config;
+mod countdown;
 mod events;
 mod logger;
 mod monitor;
@@ -35,14 +34,8 @@ mod protocol;
 mod radio;
 mod radio_protocol;
 mod tray;
+mod ui;
 mod win32;
-
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use futures::StreamExt;
-use gpui_kit::component::Root;
-use gpui_kit::{AppContext as _, Entity, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 use app::{AppModel, MAIN_WINDOW_TITLE};
 use events::{AppEvent, MonitorCommand};
@@ -54,9 +47,14 @@ fn main() {
         match radio::discover() {
             Ok(devices) => {
                 crate::log_info!("无线扫描诊断完成，认证设备数={}", devices.len());
-                for device in devices { crate::log_info!("认证广播设备 {}", device.addr); }
+                for device in devices {
+                    crate::log_info!("认证广播设备 {}", device.addr);
+                }
             }
-            Err(error) => { crate::log_error!("无线扫描诊断失败: {error}"); std::process::exit(1); }
+            Err(error) => {
+                crate::log_error!("无线扫描诊断失败: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -93,96 +91,523 @@ fn main() {
 
     // 事件通道：所有后台来源（托盘 / 心跳线程 / 倒计时弹窗）统一发到这里，
     // 由 UI 主循环串行处理，避免多线程同时操作 UI 状态。
-    let (event_tx, mut event_rx) = futures::channel::mpsc::unbounded::<AppEvent>();
+    let (event_tx, event_rx) = futures::channel::mpsc::unbounded::<AppEvent>();
     // 命令通道：UI -> 心跳监控线程
     let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded::<MonitorCommand>();
 
     let settings = config::Settings::load();
-    crate::log_info!("关机策略：失联 {} 秒，倒计时 {} 秒", settings.heartbeat_timeout_seconds, settings.countdown_seconds);
-    let app = gpui_kit::application().with_assets(assets::AppAssets);
-    app.run(move |cx| {
-        gpui_kit::init(cx);
+    crate::log_info!(
+        "关机策略：失联 {} 秒，倒计时 {} 秒",
+        settings.heartbeat_timeout_seconds,
+        settings.countdown_seconds
+    );
+    // NSH rendering lives on engine threads; all native windows and tray work share this thread.
+    let result = std::thread::Builder::new()
+        .name("windows-ui".into())
+        .stack_size(8 << 20)
+        .spawn(move || run_ui(event_tx, event_rx, cmd_tx, cmd_rx, settings, silent_start))
+        .expect("无法启动界面线程")
+        .join();
+    if !matches!(result, Ok(Ok(()))) {
+        crate::log_error!("界面退出失败: {result:?}");
+        std::process::exit(1);
+    }
+}
 
-        // 注册事件发送端（win32 子类化过程需要用它通知“窗口已隐藏”）
-        win32::set_event_tx(event_tx.clone());
+// TIMERPROC is dispatched by Windows' move/size and menu loops as well as our
+// outer loop. Keep the pump on the UI thread, without borrowing it across
+// DispatchMessageW (which can enter one of those nested loops).
+thread_local! {
+    static UI_PUMP: std::cell::RefCell<Option<UiPump>> = const { std::cell::RefCell::new(None) };
+}
 
-        // 创建系统托盘（必须在主线程）
-        tray::create_tray(event_tx.clone());
+struct UiPump {
+    model: AppModel,
+    events: futures::channel::mpsc::UnboundedReceiver<AppEvent>,
+    previous: ui::Snapshot,
+    updates: [futures::channel::mpsc::UnboundedSender<ui::Snapshot>; 2],
+    countdown: windows::Win32::Foundation::HWND,
+    finished: Option<windows::core::Result<()>>,
+}
 
-        // 启动心跳监控线程（内部自带 tokio runtime）
-        monitor::spawn(cmd_rx, event_tx.clone(), settings);
-
-        cx.spawn(async move |cx| {
-            // 屏幕居中；配置默认收起，展开后可滚动查看。
-            let bounds = cx.update(|cx| WindowBounds::centered(size(px(560.), px(430.)), cx));
-
-            // AppModel 实体通过槽位从窗口构建闭包里带出来：
-            // 窗口根视图必须是 Root，因此 open_window 返回的是 Root 的句柄，
-            // 而事件处理需要的是 AppModel 实体本身。
-            let model_slot: Rc<RefCell<Option<Entity<AppModel>>>> = Rc::new(RefCell::new(None));
-            let slot_for_closure = model_slot.clone();
-
-            let main_window = cx
-                .open_window(
-                    main_window_options(Some(bounds), silent_start),
-                    |window, cx| {
-                        let model = cx
-                            .new(|cx| AppModel::new(event_tx.clone(), cmd_tx.clone(), settings, window, cx));
-                        *slot_for_closure.borrow_mut() = Some(model.clone());
-                        // 第一层视图必须是 Root
-                        let view: gpui_kit::AnyView = model.into();
-                        cx.new(|cx| Root::new(view, window, cx))
-                    },
-                )
-                .expect("打开主窗口失败");
-
-            // 开机自启动：窗口一建好就收进托盘。这里紧跟在 open_window
-            // 之后、事件循环第一次让出之前执行，gpui 还没来得及画出第一帧，
-            // 用户看不到界面弹出。托盘图标已在上面创建好，可随时唤出。
-            if silent_start {
-                win32::hide_window(MAIN_WINDOW_TITLE);
+impl UiPump {
+    fn advance(&mut self) -> windows::core::Result<bool> {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        // Recovery and cancellation take precedence over an expired deadline.
+        while let Ok(event) = self.events.try_recv() {
+            if matches!(event, AppEvent::Quit) {
+                return Ok(false);
             }
-
-            let model = model_slot.borrow().clone().expect("主视图实体未初始化");
-            drop(model_slot);
-
-            // 事件主循环
-            while let Some(event) = event_rx.next().await {
-                // 退出：直接结束整个应用
-                if matches!(event, AppEvent::Quit) {
-                    crate::log_info!("收到退出事件，程序退出");
-                    cx.update(|cx| cx.quit());
-                    break;
+            self.model.handle_event(event);
+        }
+        self.model.tick(std::time::Instant::now());
+        let next = self.model.snapshot();
+        #[cfg(test)]
+        {
+            *native_tests::SNAPSHOT.lock().unwrap() = Some(next.clone());
+        }
+        if next != self.previous {
+            for tx in &self.updates {
+                let _ = tx.unbounded_send(next.clone());
+            }
+            if self.previous.remaining.is_none() && next.remaining.is_some() {
+                unsafe {
+                    SetWindowPos(
+                        self.countdown,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE,
+                    )?;
+                    let _ = ShowWindow(self.countdown, SW_SHOW);
                 }
-                // 通过窗口句柄进入，既能拿到 Window（改输入框内容等需要），
-                // 也能拿到 App 上下文更新 AppModel 实体。
-                let _ = main_window.update(cx, |_, window, cx| {
-                    model.update(cx, |model, cx| model.handle_event(event, window, cx))
-                });
+            } else if self.previous.remaining.is_some() && next.remaining.is_none() {
+                win32::hide_window(countdown::COUNTDOWN_TITLE);
             }
-        })
-        .detach();
+            self.previous = next;
+        }
+        Ok(true)
+    }
+}
+
+fn advance_ui() {
+    use windows::Win32::UI::WindowsAndMessaging::{EndMenu, PostQuitMessage};
+    UI_PUMP.with(|slot| {
+        // Native calls made while advancing can reenter Windows dispatch. Skip
+        // that tick instead of aliasing mutable state or panicking on a borrow.
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return;
+        };
+        let Some(pump) = slot.as_mut() else { return };
+        if pump.finished.is_some() {
+            return;
+        }
+        pump.finished = match pump.advance() {
+            Ok(true) => None,
+            Ok(false) => Some(Ok(())),
+            Err(error) => Some(Err(error)),
+        };
+        if pump.finished.is_some() {
+            unsafe {
+                // Let the outer loop unwind even when Quit arrives in a menu.
+                let _ = EndMenu();
+                PostQuitMessage(0);
+            }
+        }
     });
 }
 
-/// 主窗口参数：自绘标题栏（拦截关闭/最小化到托盘的关键前提）+ 固定初始尺寸。
-///
-/// `silent_start` 为 true（开机自启动）时不创建即显示、不抢焦点——即使
-/// 某个平台后端尚未实现这两个开关，接下来的 [`win32::hide_window`] 也会
-/// 把窗口收进托盘，双保险。
-fn main_window_options(window_bounds: Option<WindowBounds>, silent_start: bool) -> WindowOptions {
-    WindowOptions {
-        window_bounds,
-        titlebar: Some(TitlebarOptions {
-            title: Some(MAIN_WINDOW_TITLE.into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
-        // Windows 上由 TitleBar 自绘控制按钮（TitleBar::window_options 的做法）
-        app_owns_titlebar_drag: true,
-        window_min_size: Some(size(px(520.), px(390.))),
-        show: !silent_start,
-        focus: !silent_start,
-        ..Default::default()
+unsafe extern "system" fn ui_timer_proc(
+    _: windows::Win32::Foundation::HWND,
+    _: u32,
+    _: usize,
+    _: u32,
+) {
+    advance_ui();
+}
+
+fn run_ui(
+    event_tx: events::EventTx,
+    event_rx: futures::channel::mpsc::UnboundedReceiver<AppEvent>,
+    cmd_tx: futures::channel::mpsc::UnboundedSender<MonitorCommand>,
+    cmd_rx: futures::channel::mpsc::UnboundedReceiver<MonitorCommand>,
+    settings: config::Settings,
+    silent_start: bool,
+) -> windows::core::Result<()> {
+    use nsh_platform_windows::{App, AppOptions, AppView, Root};
+    use windows::Win32::{
+        System::Ole::{OleInitialize, OleUninitialize},
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            WindowsAndMessaging::*,
+        },
+    };
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(None)?;
+    }
+    win32::set_event_tx(event_tx.clone());
+    let model = AppModel::new(cmd_tx, settings);
+    let previous = model.snapshot();
+    let updates = ui::initialize(previous.clone(), event_tx.clone());
+    let main = AppView::new(
+        None,
+        AppOptions {
+            title: MAIN_WINDOW_TITLE.into(),
+            app_id: "auto-shutdown".into(),
+            size: (560, 430),
+            ..Default::default()
+        },
+    )?;
+    let countdown = AppView::new(
+        None,
+        AppOptions {
+            title: countdown::COUNTDOWN_TITLE.into(),
+            app_id: "auto-shutdown".into(),
+            size: (520, 360),
+            ..Default::default()
+        },
+    )?;
+    if !win32::hook_minimize_to_tray(MAIN_WINDOW_TITLE) || !win32::hook_countdown(countdown.hwnd())
+    {
+        return Err(windows::core::Error::from_thread());
+    }
+    win32::prepare_window(main.hwnd(), false)?;
+    win32::prepare_window(countdown.hwnd(), true)?;
+    main.load(App::Rust(Root::of::<ui::MainView>()));
+    countdown.load(App::Rust(Root::of::<ui::CountdownView>()));
+    tray::create_tray(event_tx.clone());
+    if !cfg!(test) {
+        monitor::spawn(cmd_rx, event_tx, settings);
+    }
+    if !silent_start {
+        main.show();
+    }
+    UI_PUMP.with(|slot| {
+        *slot.borrow_mut() = Some(UiPump {
+            model,
+            events: event_rx,
+            previous,
+            updates,
+            countdown: countdown.hwnd(),
+            finished: None,
+        });
+    });
+    // Unlike a bare thread WM_TIMER, TIMERPROC also advances state while a
+    // native modal loop owns dispatch, including when both windows are hidden.
+    let timer = unsafe { SetTimer(None, 0, 100, Some(ui_timer_proc)) };
+    let loop_result = if timer == 0 {
+        Err(windows::core::Error::from_thread())
+    } else {
+        let mut msg = MSG::default();
+        loop {
+            let result = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
+            if result == -1 {
+                break Err(windows::core::Error::from_thread());
+            }
+            if result == 0 {
+                break Ok(());
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            advance_ui();
+        }
+    };
+    unsafe {
+        if timer != 0 {
+            let _ = KillTimer(None, timer);
+        }
+    }
+    // Remove the callback state before destroying windows: teardown can dispatch
+    // messages too, and queued timer callbacks must not touch dead HWNDs.
+    let pump_result = UI_PUMP.with(|slot| slot.borrow_mut().take().unwrap().finished);
+    countdown.stop();
+    main.stop();
+    unsafe {
+        let _ = DestroyWindow(countdown.hwnd());
+        let _ = DestroyWindow(main.hwnd());
+    }
+    drop(countdown);
+    drop(main);
+    unsafe {
+        OleUninitialize();
+    }
+    loop_result.and(pump_result.unwrap_or(Ok(())))
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    pub(super) static SNAPSHOT: std::sync::Mutex<Option<ui::Snapshot>> =
+        std::sync::Mutex::new(None);
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::*,
+        },
+        core::HSTRING,
+    };
+
+    fn window(title: &str) -> HWND {
+        unsafe { FindWindowW(None, &HSTRING::from(title)) }.expect("native window exists")
+    }
+    fn wait_for(title: &str, visible: bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok(hwnd) = unsafe { FindWindowW(None, &HSTRING::from(title)) }
+                && unsafe { IsWindowVisible(hwnd) }.as_bool() == visible
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "window visibility: {title}, expected {visible}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    fn wait_until(description: &str, mut ready: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(Instant::now() < until, "timed out: {description}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn snapshot() -> ui::Snapshot {
+        SNAPSHOT.lock().unwrap().clone().expect("UI pump has run")
+    }
+
+    struct ModalLoop {
+        hwnd: HWND,
+        flag: GUITHREADINFO_FLAGS,
+    }
+    impl ModalLoop {
+        fn active(&self) -> bool {
+            let thread = unsafe { GetWindowThreadProcessId(self.hwnd, None) };
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe { GetGUIThreadInfo(thread, &mut info) }.unwrap();
+            (info.flags & self.flag) != GUITHREADINFO_FLAGS(0)
+        }
+        fn move_or_size(size: bool) -> Self {
+            let modal = Self {
+                hwnd: window(MAIN_WINDOW_TITLE),
+                flag: GUI_INMOVESIZE,
+            };
+            unsafe {
+                // Keyboard move / bottom-right size enter the same native modal
+                // loops as dragging, without depending on physical pointer motion.
+                PostMessageW(
+                    Some(modal.hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM(if size { 0xF008 } else { 0xF010 }),
+                    LPARAM(0),
+                )
+                .unwrap();
+            }
+            wait_until("native move/size loop entered", || modal.active());
+            modal
+        }
+        fn tray_menu() -> Self {
+            // Target tray-icon's real hidden owner, on this app's UI thread.
+            let class = HSTRING::from("tray_icon_app");
+            let mut after = None;
+            let hwnd = loop {
+                let hwnd = unsafe { FindWindowExW(None, after, &class, None) }
+                    .expect("tray-icon owner exists");
+                let mut process = 0;
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+                if process == std::process::id() {
+                    break hwnd;
+                }
+                after = Some(hwnd);
+            };
+            let modal = Self {
+                hwnd,
+                flag: GUI_INMENUMODE,
+            };
+            unsafe {
+                // tray-icon 0.25.1's shell notification message, not a synthetic
+                // test menu: this invokes the application's actual TrackPopupMenu.
+                PostMessageW(Some(hwnd), 6002, WPARAM(0), LPARAM(WM_RBUTTONUP as isize)).unwrap();
+            }
+            wait_until("real tray menu loop entered", || modal.active());
+            modal
+        }
+    }
+    impl Drop for ModalLoop {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(self.hwnd), WM_KEYDOWN, WPARAM(0x1B), LPARAM(0));
+            }
+            // Also unwind modal interaction if an assertion in the worker fails.
+            let until = Instant::now() + Duration::from_secs(3);
+            while self.active() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "opens real Windows UI; run alone on an interactive desktop"]
+    fn native_windows_smoke() {
+        assert!(
+            unsafe { FindWindowW(None, &HSTRING::from(MAIN_WINDOW_TITLE)) }.is_err(),
+            "exit the running app first"
+        );
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
+        let actions = tx.clone();
+        let worker = std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let send = |e| actions.unbounded_send(e).unwrap();
+                let lost = || {
+                    send(AppEvent::HeartbeatLost {
+                        detail: "native UI regression: simulated loss".into(),
+                    })
+                };
+                let warning = countdown::COUNTDOWN_TITLE;
+                wait_for(MAIN_WINDOW_TITLE, false);
+                send(AppEvent::TrayShow);
+                wait_for(MAIN_WINDOW_TITLE, true);
+                // Leave time for the real native renderer and accessibility tree to mount.
+                std::thread::sleep(Duration::from_secs(3));
+                std::fs::create_dir_all("target").unwrap();
+                let check_ui = |mode| {
+                    let check = std::process::Command::new("pwsh")
+                        .args(["-NoProfile", "-File", "scripts/check-ui.ps1", "-Mode", mode])
+                        .status()
+                        .unwrap();
+                    assert!(check.success(), "native UI control checks failed: {mode}");
+                };
+                check_ui("Main");
+                send(AppEvent::TestFinished(Err(
+                    "hidden-window regression".into()
+                )));
+                wait_until("test result published", || {
+                    snapshot()
+                        .test_result
+                        .is_some_and(|r| r == Err("hidden-window regression".into()))
+                });
+                check_ui("Minimize");
+                wait_for(MAIN_WINDOW_TITLE, false);
+                wait_until("WindowHidden clears test result", || {
+                    snapshot().test_result.is_none()
+                });
+                send(AppEvent::TrayShow);
+                wait_for(MAIN_WINDOW_TITLE, true);
+                assert!(
+                    !unsafe { IsIconic(window(MAIN_WINDOW_TITLE)) }.as_bool(),
+                    "restoring from tray must undo the direct SW_MINIMIZE state"
+                );
+                unsafe {
+                    PostMessageW(
+                        Some(window(MAIN_WINDOW_TITLE)),
+                        WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                    .unwrap();
+                }
+                wait_for(MAIN_WINDOW_TITLE, false);
+                send(AppEvent::TrayShow);
+                wait_for(MAIN_WINDOW_TITLE, true);
+                unsafe {
+                    PostMessageW(
+                        Some(window(MAIN_WINDOW_TITLE)),
+                        WM_SYSCOMMAND,
+                        WPARAM(0xF020),
+                        LPARAM(0),
+                    )
+                    .unwrap();
+                }
+                wait_for(MAIN_WINDOW_TITLE, false);
+                send(AppEvent::TrayShow);
+                wait_for(MAIN_WINDOW_TITLE, true);
+                for mode in 0..3 {
+                    let open_modal = || match mode {
+                        0 => ModalLoop::move_or_size(false),
+                        1 => ModalLoop::move_or_size(true),
+                        _ => ModalLoop::tray_menu(),
+                    };
+                    // Loss must be handled before native dispatch returns.
+                    let modal = open_modal();
+                    lost();
+                    wait_for(warning, true);
+                    drop(modal);
+                    send(AppEvent::HeartbeatOk);
+                    wait_for(warning, false);
+
+                    // Keep a native loop open across several ticks, and verify
+                    // the rendered progress, recovery and cancellation there.
+                    lost();
+                    wait_for(warning, true);
+                    let modal = open_modal();
+                    check_ui("Progress");
+                    assert!(
+                        modal.active(),
+                        "native loop ended before progress assertion"
+                    );
+                    if mode == 0 {
+                        send(AppEvent::CountdownAction(events::CountdownChoice::Cancel));
+                    } else {
+                        send(AppEvent::HeartbeatOk);
+                    }
+                    wait_for(warning, false);
+                    assert!(modal.active(), "native loop ended before event assertion");
+                    drop(modal);
+                    send(AppEvent::HeartbeatOk);
+                }
+                lost();
+                wait_for(warning, true);
+                assert_ne!(
+                    unsafe { GetWindowLongPtrW(window(warning), GWL_EXSTYLE) }
+                        & WS_EX_TOPMOST.0 as isize,
+                    0
+                );
+                std::thread::sleep(Duration::from_secs(1));
+                unsafe {
+                    PostMessageW(Some(window(warning)), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+                }
+                wait_for(warning, false);
+                send(AppEvent::HeartbeatOk);
+                lost();
+                wait_for(warning, true);
+                send(AppEvent::HeartbeatOk);
+                wait_for(warning, false);
+                lost();
+                wait_for(warning, true);
+                check_ui("Later");
+                wait_for(warning, false);
+                std::thread::sleep(Duration::from_secs(30));
+                wait_for(warning, true);
+                check_ui("Shutdown");
+                wait_for(warning, false);
+                send(AppEvent::HeartbeatOk);
+                lost();
+                wait_for(warning, true);
+                check_ui("Cancel");
+                wait_for(warning, false);
+                send(AppEvent::HeartbeatOk);
+                lost();
+                wait_for(warning, true);
+                // Test builds replace only the OS shutdown boundary. The real
+                // deadline must expire even while the real tray menu stays open.
+                let modal = ModalLoop::tray_menu();
+                wait_for(warning, false);
+                assert!(modal.active(), "tray menu closed before deadline assertion");
+                wait_until("shutdown boundary reached during tray menu", || {
+                    snapshot().hint == Some(("正在执行关机…".into(), false))
+                });
+                drop(modal);
+            }));
+            let _ = actions.unbounded_send(AppEvent::Quit);
+            result
+        });
+        run_ui(
+            tx,
+            rx,
+            cmd_tx,
+            cmd_rx,
+            config::Settings {
+                heartbeat_timeout_seconds: 1,
+                countdown_seconds: 15,
+            },
+            true,
+        )
+        .unwrap();
+        if let Err(error) = worker.join().unwrap() {
+            std::panic::resume_unwind(error);
+        }
     }
 }

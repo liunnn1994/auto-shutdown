@@ -17,8 +17,10 @@
 
 1. 按下方“构建密钥”配置 `.env.local`，再烧录 [ESP8266 固件](ESP8266/README.md)，
    把开发板插在普通市电上。
-2. 编译并启动 PC 程序：`mise exec -- cargo build --release --locked`，产物为
-   `target/release/auto-shutdown.exe`。退出旧程序后启动新版。
+2. 在 Windows x64 上执行 `./scripts/build-windows.ps1`，产物为
+   `dist/windows-x64/auto-shutdown.exe`，分发包为 `dist/auto-shutdown-windows-x64.zip`。
+   已静态链接 VC 运行库，运行时可单独复制 exe，无需附带运行库 DLL、安装 Node
+   或额外复制 UI 资源。分发 ZIP 同时附带说明和第三方许可；退出旧程序后启动新版。
 3. 程序自动扫描并认证开发板，未发现时继续重试。可在“设备配置”中重新
    扫描，或输入 `radio://六位芯片ID`（例如 `radio://d86071`），点击“测试”检查
    认证，再点击“启动监控”。测试本身不会切换目标或启动监控。
@@ -87,7 +89,8 @@ Git 忽略的 `ESP8266/radio_key.local.h`，然后打开 `ESP8266/ESP8266.ino` �
 
 ## 自启动与升级
 
-程序使用 Windows 原生 WLAN、托盘和任务计划程序接口，当前面向 Windows。
+客户端使用 NSH 0.4.0 的原生 Win32 / Direct2D / DirectWrite 后端，纯 Rust 界面，
+不启用 JS 运行时。沿用 Windows 原生 WLAN、托盘和任务计划程序接口，目前只打包 Windows x64。
 开机启动实际为**当前用户登录时启动**，不是系统服务；未登录时不运行监控。
 任务位于任务计划程序根目录，名称为 `auto-shutdown`，以普通用户权限运行，
 允许电池供电且不限制运行时长。任务启动参数为 `--from-autostart`，窗口直接
@@ -183,6 +186,8 @@ Windows SDK）。仓库的 `.mise.toml` 固定 Rust 版本；先执行 `mise ins
 ```powershell
 mise exec -- cargo test --locked
 mise exec -- cargo clippy --all-targets --locked
+# 独立测试窗口，注入心跳事件，不启动无线监控、不执行真实关机：
+mise exec -- cargo test --locked native_windows_smoke -- --ignored --nocapture --test-threads=1
 ```
 
 Rust 测试使用 `tests/radio-vectors.json` 中的协议向量，覆盖篡改、重放、截断、
@@ -192,8 +197,13 @@ IE 边界，以及首次认证前不关机、可配置的失联阈值、失联�
 固件构建及实机验收见
 [ESP8266 说明](ESP8266/README.md)。
 
-自动化测试验证协议编解码和监控状态转换，不覆盖网卡驱动的空中收发、真实
-开发板、弹窗交互或实际关机。完成编译、看到热点或取得 BSS 列表，均不能单独
+自动化测试验证协议编解码、配置、监控与客户端状态转换；原生窗口测试覆盖
+静默启动、关闭/最小化到托盘、恢复窗口、置顶倒计时、取消、恢复撤销、稍后重弹及到期。
+原生窗口测试需要 PowerShell 7，使用 Windows UI Automation 操作实际控件并保存截图到 `target/`。
+它还校验配置折叠后保留输入、数字输入过滤、保存提示、开机启动开关，以及环形倒计时进度递减和三个操作按钮。
+最小化回归使用真实鼠标输入点击 NSH 标题栏按钮，检查隐藏通知与恢复后的非最小化状态；
+移动、调整大小和实际托盘菜单的原生嵌套消息循环中，还会验证失联弹窗、进度递减、恢复/取消及菜单保持打开时的到期关机请求。
+它替换系统关机调用，不覆盖网卡驱动的空中收发、真实开发板或实际关机。完成编译、看到热点或取得 BSS 列表，均不能单独
 证明完整无线认证和断电恢复链路已通过；实机验收需要保留对应日志。
 
 代码入口：`src/radio.rs` 为 Windows 扫描，`src/radio_protocol.rs` 为认证解码，

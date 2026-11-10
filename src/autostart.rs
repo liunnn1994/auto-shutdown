@@ -18,23 +18,24 @@
 //! - 任务存在即视为开启，删除即关闭——任务本身就是开关状态的唯一
 //!   事实来源（与路径无关，路径由启动同步负责），无需另外持久化。
 //!
-//! 所有 COM 调用前按需初始化 COM（gpui 主线程可能已初始化过，
+//! 所有 COM 调用前按需初始化 COM（NSH UI 线程可能已初始化过，
 //! 此时直接复用即可），用完后配额释放。
 
 use std::path::{Path, PathBuf};
 
-use windows::core::{BSTR, Interface as _};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoUninitialize,
 };
 use windows::Win32::System::TaskScheduler::{
-    IAction, IActionCollection, IExecAction, ILogonTrigger,
-    IRegistrationInfo, ITaskDefinition, ITaskFolder, ITaskService, ITrigger, ITriggerCollection,
-    ITaskSettings, IPrincipal, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
-    TASK_RUNLEVEL_LUA, TASK_TRIGGER_LOGON,
+    IAction, IActionCollection, IExecAction, ILogonTrigger, IPrincipal, IRegistrationInfo,
+    ITaskDefinition, ITaskFolder, ITaskService, ITaskSettings, ITrigger, ITriggerCollection,
+    TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA,
+    TASK_TRIGGER_LOGON,
 };
 use windows::Win32::System::Variant::VARIANT;
+use windows::core::{BSTR, Interface as _};
 
 /// 任务计划程序 2.0 的 coclass（"Schedule.Service"，即 ITaskService 的实现）。
 /// 注意 windows crate 导出的 `CLSID_CTaskScheduler` 是 1.0 的旧接口 coclass，
@@ -72,10 +73,9 @@ fn init_com() -> bool {
 
 /// 任务计划服务（已连接本机）
 fn connect_task_service() -> Result<ITaskService, String> {
-    let service: ITaskService = unsafe {
-        CoCreateInstance(&CLSID_SCHEDULE_SERVICE, None, CLSCTX_INPROC_SERVER)
-    }
-    .map_err(|e| format!("创建任务计划服务失败: {e}"))?;
+    let service: ITaskService =
+        unsafe { CoCreateInstance(&CLSID_SCHEDULE_SERVICE, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("创建任务计划服务失败: {e}"))?;
     let empty = VARIANT::default();
     unsafe { service.Connect(&empty, &empty, &empty, &empty) }
         .map_err(|e| format!("连接任务计划服务失败: {e}"))?;
@@ -84,7 +84,8 @@ fn connect_task_service() -> Result<ITaskService, String> {
 
 /// 根任务文件夹
 fn root_folder(service: &ITaskService) -> Result<ITaskFolder, String> {
-    unsafe { service.GetFolder(&BSTR::from("\\")) }.map_err(|e| format!("打开任务计划根目录失败: {e}"))
+    unsafe { service.GetFolder(&BSTR::from("\\")) }
+        .map_err(|e| format!("打开任务计划根目录失败: {e}"))
 }
 
 /// 当前是否已开启开机启动（计划任务是否存在，与任务指向的路径无关）
@@ -169,8 +170,12 @@ fn registered_action(
     let mut count = 0i32;
     unsafe { actions.Count(&mut count) }.map_err(|e| format!("读取动作数量失败: {e}"))?;
     for i in 1..=count {
-        let Ok(action) = (unsafe { actions.get_Item(i) }) else { continue };
-        let Ok(exec) = action.cast::<IExecAction>() else { continue };
+        let Ok(action) = (unsafe { actions.get_Item(i) }) else {
+            continue;
+        };
+        let Ok(exec) = action.cast::<IExecAction>() else {
+            continue;
+        };
         let mut path = BSTR::default();
         if unsafe { exec.Path(&mut path) }.is_err() {
             continue;
@@ -206,8 +211,8 @@ fn register_task(
 
     // ---- 设置：电池供电也照常启动、不限运行时长（默认 72h 会被
     //      任务计划程序杀掉进程，守护程序必须设为 PT0S 不限）----
-    let settings: ITaskSettings = unsafe { definition.Settings() }
-        .map_err(|e| format!("读取任务设置失败: {e}"))?;
+    let settings: ITaskSettings =
+        unsafe { definition.Settings() }.map_err(|e| format!("读取任务设置失败: {e}"))?;
     unsafe { settings.SetDisallowStartIfOnBatteries(VARIANT_BOOL(0)) }
         .map_err(|e| format!("设置电池选项失败: {e}"))?;
     unsafe { settings.SetStopIfGoingOnBatteries(VARIANT_BOOL(0)) }
@@ -216,16 +221,16 @@ fn register_task(
         .map_err(|e| format!("设置运行时长失败: {e}"))?;
 
     // ---- 主体：当前用户、交互令牌、最低权限（无需管理员） ----
-    let principal: IPrincipal = unsafe { definition.Principal() }
-        .map_err(|e| format!("读取任务主体失败: {e}"))?;
+    let principal: IPrincipal =
+        unsafe { definition.Principal() }.map_err(|e| format!("读取任务主体失败: {e}"))?;
     unsafe { principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN) }
         .map_err(|e| format!("设置登录类型失败: {e}"))?;
     unsafe { principal.SetRunLevel(TASK_RUNLEVEL_LUA) }
         .map_err(|e| format!("设置运行级别失败: {e}"))?;
 
     // ---- 触发器：当前用户登录时 ----
-    let triggers: ITriggerCollection = unsafe { definition.Triggers() }
-        .map_err(|e| format!("读取任务触发器失败: {e}"))?;
+    let triggers: ITriggerCollection =
+        unsafe { definition.Triggers() }.map_err(|e| format!("读取任务触发器失败: {e}"))?;
     let trigger: ITrigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }
         .map_err(|e| format!("创建登录触发器失败: {e}"))?;
     let logon: ILogonTrigger = trigger
@@ -236,8 +241,8 @@ fn register_task(
     unsafe { trigger.SetEnabled(VB_TRUE) }.map_err(|e| format!("启用触发器失败: {e}"))?;
 
     // ---- 动作：启动 exe ----
-    let actions: IActionCollection = unsafe { definition.Actions() }
-        .map_err(|e| format!("读取任务动作失败: {e}"))?;
+    let actions: IActionCollection =
+        unsafe { definition.Actions() }.map_err(|e| format!("读取任务动作失败: {e}"))?;
     let action: IAction = unsafe { actions.Create(TASK_ACTION_EXEC) }
         .map_err(|e| format!("创建启动动作失败: {e}"))?;
     let exec: IExecAction = action

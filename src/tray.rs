@@ -1,6 +1,6 @@
 //! # 系统托盘
 //!
-//! gpui 没有内置托盘支持，这里使用 `tray-icon` crate 实现。
+//! 托盘沿用 `tray-icon` crate 实现。
 //! 托盘图标与菜单在本进程内创建后永久保留（`Box::leak`），随进程退出销毁。
 //!
 //! 交互约定：
@@ -166,7 +166,11 @@ fn build_icon() -> tray_icon::Icon {
             }
             let n = (SS * SS) as f32;
             let a = if hit == 0 { 0 } else { 255 };
-            let (r, g, b) = if hit == 0 { (0.0, 0.0, 0.0) } else { (r / n, g / n, b / n) };
+            let (r, g, b) = if hit == 0 {
+                (0.0, 0.0, 0.0)
+            } else {
+                (r / n, g / n, b / n)
+            };
             rgba.extend_from_slice(&[r as u8, g as u8, b as u8, a]);
         }
     }
@@ -199,8 +203,7 @@ fn inside_bolt(px: f32, py: f32, poly: &[(f32, f32)]) -> bool {
     for i in 0..n {
         let (xi, yi) = poly[i];
         let (xj, yj) = poly[j];
-        let intersect = (yi > py) != (yj > py)
-            && px < (xj - xi) * (py - yi) / (yj - yi) + xi;
+        let intersect = (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi;
         if intersect {
             inside = !inside;
         }
