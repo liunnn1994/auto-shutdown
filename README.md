@@ -17,10 +17,10 @@
 
 1. 按下方“构建密钥”配置 `.env.local`，再烧录 [ESP8266 固件](ESP8266/README.md)，
    把开发板插在普通市电上。
-2. 在 Windows x64 上执行 `./scripts/build-windows.ps1`，产物为
+2. 在 Windows x64 上执行 `mise run build`，产物为
    `dist/windows-x64/auto-shutdown.exe`，分发包为 `dist/auto-shutdown-windows-x64.zip`。
-   已静态链接 VC 运行库，运行时可单独复制 exe，无需附带运行库 DLL、安装 Node
-   或额外复制 UI 资源。分发 ZIP 同时附带说明和第三方许可；退出旧程序后启动新版。
+   已静态链接 VC 运行库，运行时可单独复制 exe，无需附带运行库 DLL 或 UI 资源。
+   分发 ZIP 同时附带说明和第三方许可。退出旧程序后启动新版。
 3. 程序自动扫描并认证开发板，未发现时继续重试。可在“设备配置”中重新
    扫描，或输入 `radio://六位芯片ID`（例如 `radio://d86071`），点击“测试”检查
    认证，再点击“启动监控”。测试本身不会切换目标或启动监控。
@@ -39,8 +39,7 @@ Windows 需要无线网卡启用、WLAN AutoConfig 服务运行，并允许定�
 下次失联才会重新提醒。“稍后”会在 30 秒后重新弹出完整倒计时（默认 60 秒）；
 期间恢复认证会取消重弹。倒计时归零会真实执行 `shutdown /s /t 0`。
 
-PC 每次启动重新发现设备，不保存设备标识。程序只接受广播设备标识，
-已移除 IP 心跳、UDP 发现、Python 模拟服务端和网页配网管理功能。
+PC 每次启动重新发现设备，不保存设备标识。程序只接受广播设备标识。
 
 ## 关机策略配置
 
@@ -78,7 +77,7 @@ Remove-Variable radioKey
 
 本地文件已加入 `.gitignore`；示例不含可用密钥。缺失、空值、格式错误、重复配置
 或全零密钥都会阻止构建，不回退到旧默认口令。`cargo build` 自动读取配置，
-修改后会重新构建；固件使用 `./scripts/build-firmware.ps1` 读取同一文件再编译。
+修改后会重新构建；固件使用 `mise run firmware` 读取同一文件再编译。
 使用 Arduino IDE 时先执行 `./scripts/build-firmware.ps1 -PrepareOnly`，生成被
 Git 忽略的 `ESP8266/radio_key.local.h`，然后打开 `ESP8266/ESP8266.ino` 上传。
 更换密钥后必须重新构建 PC 并烧录固件，两端旧密钥与新密钥无法互相认证。
@@ -192,7 +191,7 @@ mise exec -- pwsh -NoProfile -File scripts/check-tla.ps1
 
 PC 构建需要 Windows Rust MSVC 工具链和 Visual Studio C++ 构建工具（含
 Windows SDK）。仓库的 `.mise.toml` 固定 Rust 版本；先执行 `mise install`。
-当前程序与固件不需要安装 Node/pnpm 或 Python 心跳服务依赖。
+两个 mise 构建任务都使用 PowerShell 7，固件还需安装 [Arduino 工具链](ESP8266/README.md)。
 
 ```powershell
 mise exec -- cargo test --locked

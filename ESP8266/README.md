@@ -21,7 +21,7 @@
 命令行构建：
 
 ```powershell
-./scripts/build-firmware.ps1
+mise run firmware
 ```
 
 脚本每次从 `.env.local` 校验并注入密钥，缺失或无效时直接失败。生成的密钥头

@@ -179,7 +179,7 @@ mod tests {
         assert!(target_id("radio://d86071/extra").is_err());
     }
     #[test]
-    fn independent_python_vector_matches_firmware_contract() {
+    fn independent_vector_matches_firmware_contract() {
         let vector: serde_json::Value =
             serde_json::from_str(include_str!("../tests/radio-vectors.json")).unwrap();
         let decode = |name: &str| -> Vec<u8> {
