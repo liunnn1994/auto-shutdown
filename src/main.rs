@@ -127,6 +127,7 @@ struct UiPump {
     previous: ui::Snapshot,
     updates: [futures::channel::mpsc::UnboundedSender<ui::Snapshot>; 2],
     countdown: windows::Win32::Foundation::HWND,
+    countdown_pinned: bool,
     finished: Option<windows::core::Result<()>>,
 }
 
@@ -144,6 +145,9 @@ impl UiPump {
         let next = self.model.snapshot();
         #[cfg(test)]
         {
+            if self.previous.remaining.is_some() && next.remaining.is_none() {
+                native_tests::record_close(self.countdown);
+            }
             *native_tests::SNAPSHOT.lock().unwrap() = Some(next.clone());
         }
         if next != self.previous {
@@ -159,12 +163,27 @@ impl UiPump {
                         0,
                         0,
                         0,
-                        SWP_NOMOVE | SWP_NOSIZE,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     )?;
-                    let _ = ShowWindow(self.countdown, SW_SHOW);
+                    // 跨桌面警告需要置顶，但不应抢走当前窗口或菜单的输入焦点。
+                    let _ = ShowWindow(self.countdown, SW_SHOWNOACTIVATE);
                 }
             } else if self.previous.remaining.is_some() && next.remaining.is_none() {
                 win32::hide_window(countdown::COUNTDOWN_TITLE);
+                self.countdown_pinned = false;
+            }
+            // Explorer 可能在窗口首次显示后才注册视图，失败时随倒计时刷新重试。
+            if next.remaining.is_some()
+                && !self.countdown_pinned
+                && next.remaining != self.previous.remaining
+            {
+                match win32::desktops::pin(self.countdown) {
+                    Ok(()) => self.countdown_pinned = true,
+                    Err(error) if self.previous.remaining.is_none() => {
+                        crate::log_warn!("暂未能将倒计时固定到所有虚拟桌面，将重试：{error}");
+                    }
+                    Err(_) => {}
+                }
             }
             self.previous = next;
         }
@@ -277,6 +296,7 @@ fn run_ui(
             previous,
             updates,
             countdown: countdown.hwnd(),
+            countdown_pinned: false,
             finished: None,
         });
     });
@@ -331,6 +351,12 @@ mod native_tests {
 
     pub(super) static SNAPSHOT: std::sync::Mutex<Option<ui::Snapshot>> =
         std::sync::Mutex::new(None);
+    static FLAGS_AT_CLOSE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    // 隐藏已固定的窗口可能结束原生菜单循环，须在隐藏前采样。
+    pub(super) fn record_close(hwnd: HWND) {
+        FLAGS_AT_CLOSE.store(ModalLoop::flags(hwnd).0, std::sync::atomic::Ordering::SeqCst);
+    }
     use windows::{
         Win32::{
             Foundation::{HWND, LPARAM, WPARAM},
@@ -374,14 +400,21 @@ mod native_tests {
         flag: GUITHREADINFO_FLAGS,
     }
     impl ModalLoop {
-        fn active(&self) -> bool {
-            let thread = unsafe { GetWindowThreadProcessId(self.hwnd, None) };
+        fn flags(hwnd: HWND) -> GUITHREADINFO_FLAGS {
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
             let mut info = GUITHREADINFO {
                 cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                 ..Default::default()
             };
             unsafe { GetGUIThreadInfo(thread, &mut info) }.unwrap();
-            (info.flags & self.flag) != GUITHREADINFO_FLAGS(0)
+            info.flags
+        }
+        fn active(&self) -> bool {
+            Self::flags(self.hwnd).contains(self.flag)
+        }
+        fn active_at_close(&self) -> bool {
+            GUITHREADINFO_FLAGS(FLAGS_AT_CLOSE.load(std::sync::atomic::Ordering::SeqCst))
+                .contains(self.flag)
         }
         fn move_or_size(size: bool) -> Self {
             let modal = Self {
@@ -454,6 +487,8 @@ mod native_tests {
         let (cmd_tx, cmd_rx) = futures::channel::mpsc::unbounded();
         let actions = tx.clone();
         let worker = std::thread::spawn(move || {
+            use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+            unsafe { OleInitialize(None).unwrap() };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let send = |e| actions.unbounded_send(e).unwrap();
                 let lost = || {
@@ -462,6 +497,18 @@ mod native_tests {
                     })
                 };
                 let warning = countdown::COUNTDOWN_TITLE;
+                let wait_for_pin = || {
+                    wait_until("warning pinned on all desktops", || {
+                        win32::desktops::is_pinned(window(warning)).unwrap_or(false)
+                    });
+                };
+                let wait_for_progress = || {
+                    wait_for_pin();
+                    let initial = snapshot().remaining.unwrap();
+                    wait_until("first tick after pinning", || {
+                        snapshot().remaining.is_some_and(|seconds| seconds < initial)
+                    });
+                };
                 wait_for(MAIN_WINDOW_TITLE, false);
                 send(AppEvent::TrayShow);
                 wait_for(MAIN_WINDOW_TITLE, true);
@@ -531,6 +578,8 @@ mod native_tests {
                     let modal = open_modal();
                     lost();
                     wait_for(warning, true);
+                    wait_for_pin();
+                    assert!(!win32::desktops::is_pinned(window(MAIN_WINDOW_TITLE)).unwrap());
                     drop(modal);
                     send(AppEvent::HeartbeatOk);
                     wait_for(warning, false);
@@ -539,6 +588,7 @@ mod native_tests {
                     // the rendered progress, recovery and cancellation there.
                     lost();
                     wait_for(warning, true);
+                    wait_for_progress();
                     let modal = open_modal();
                     check_ui("Progress");
                     assert!(
@@ -551,7 +601,7 @@ mod native_tests {
                         send(AppEvent::HeartbeatOk);
                     }
                     wait_for(warning, false);
-                    assert!(modal.active(), "native loop ended before event assertion");
+                    assert!(modal.active_at_close(), "native loop ended before event handling");
                     drop(modal);
                     send(AppEvent::HeartbeatOk);
                 }
@@ -578,6 +628,7 @@ mod native_tests {
                 wait_for(warning, false);
                 std::thread::sleep(Duration::from_secs(30));
                 wait_for(warning, true);
+                wait_for_pin();
                 check_ui("Shutdown");
                 wait_for(warning, false);
                 send(AppEvent::HeartbeatOk);
@@ -590,15 +641,20 @@ mod native_tests {
                 wait_for(warning, true);
                 // Test builds replace only the OS shutdown boundary. The real
                 // deadline must expire even while the real tray menu stays open.
+                wait_for_pin();
+                wait_until("countdown near expiry", || {
+                    snapshot().remaining == Some(2)
+                });
                 let modal = ModalLoop::tray_menu();
                 wait_for(warning, false);
-                assert!(modal.active(), "tray menu closed before deadline assertion");
+                assert!(modal.active_at_close(), "tray menu closed before deadline");
                 wait_until("shutdown boundary reached during tray menu", || {
                     snapshot().hint == Some(("正在执行关机…".into(), false))
                 });
                 drop(modal);
             }));
             let _ = actions.unbounded_send(AppEvent::Quit);
+            unsafe { OleUninitialize() };
             result
         });
         run_ui(

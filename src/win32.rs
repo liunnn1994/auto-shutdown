@@ -1,5 +1,7 @@
 //! Windows single-instance and tray window behavior.
 
+pub mod desktops;
+
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
