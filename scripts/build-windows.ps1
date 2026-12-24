@@ -12,12 +12,13 @@ try {
     New-Item -ItemType Directory -Force -Path $destination | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $destination 'auto-shutdown.exe')
     Copy-Item -LiteralPath 'README.md' -Destination $destination
+    Copy-Item -LiteralPath 'manual' -Destination $destination -Recurse -Force
     foreach ($name in @('vcruntime140.dll', 'vcruntime140_1.dll', 'LICENSE-LUCIDE')) {
         $legacyFile = Join-Path $destination $name
         if (Test-Path -LiteralPath $legacyFile) { Remove-Item -LiteralPath $legacyFile -Force }
     }
     $archive = Join-Path (Get-Location) 'dist/auto-shutdown-windows-x64.zip'
-    Compress-Archive -LiteralPath (Join-Path $destination 'auto-shutdown.exe'),(Join-Path $destination 'README.md') -DestinationPath $archive -Force
+    Compress-Archive -LiteralPath (Join-Path $destination 'auto-shutdown.exe'),(Join-Path $destination 'README.md'),'manual' -DestinationPath $archive -Force
     Get-FileHash -LiteralPath $archive -Algorithm SHA256
     Write-Output "Windows package: $archive"
 } finally { Pop-Location }
