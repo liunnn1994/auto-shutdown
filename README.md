@@ -89,7 +89,7 @@ Git 忽略的 `ESP8266/radio_key.local.h`，然后打开 `ESP8266/ESP8266.ino` �
 
 ## 自启动与升级
 
-客户端使用 NSH 0.4.0 的原生 Win32 / Direct2D / DirectWrite 后端，纯 Rust 界面，
+客户端使用 [NSH 0.11.0](https://nsh.dev/) 的原生 Win32 / Direct2D / DirectWrite 后端，纯 Rust 界面，
 不启用 JS 运行时。沿用 Windows 原生 WLAN、托盘和任务计划程序接口，目前只打包 Windows x64。
 开机启动实际为**当前用户登录时启动**，不是系统服务；未登录时不运行监控。
 任务位于任务计划程序根目录，名称为 `auto-shutdown`，以普通用户权限运行，

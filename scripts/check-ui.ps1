@@ -7,6 +7,7 @@ using System;
 using System.Runtime.InteropServices;
 public class NshCapture {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(IntPtr className, string title);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, UIntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -22,9 +23,11 @@ public class NshCapture {
 $uia = [System.Windows.Automation.AutomationElement]
 $until = [DateTime]::UtcNow.AddSeconds(10)
 do {
-    $root = $uia::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.PropertyCondition]::new($uia::NameProperty, $WindowTitle))
-    if ($root) { break }
+    $handle = [NshCapture]::FindWindowW([IntPtr]::Zero, $WindowTitle)
+    if ($handle -and [NshCapture]::IsWindowVisible($handle)) {
+        $root = $uia::FromHandle($handle)
+        if ($root) { break }
+    }
     Start-Sleep -Milliseconds 100
 } while ([DateTime]::UtcNow -lt $until)
 if (!$root) { throw 'NSH test window not found' }

@@ -1,0 +1,21 @@
+{
+  "cssVars": {
+    "theme": { "radius": "7px", "font-sans": "Microsoft YaHei UI" },
+    "light": {
+      "background": "#f4f6f9", "foreground": "#182638", "card": "#ffffff",
+      "muted-foreground": "#526275", "border": "#dce3eb", "input": "#aab8c9",
+      "primary": "#185abd", "primary-foreground": "#ffffff", "ring": "#1565d8",
+      "secondary": "#e7eef9", "secondary-foreground": "#174780", "accent": "#e2ebf8",
+      "success": "#087451", "warning": "#905000", "destructive": "#b42332",
+      "danger-fill": "#b42332", "danger-foreground": "#ffffff", "switch-off": "#728197"
+    },
+    "dark": {
+      "background": "#121820", "foreground": "#edf2fa", "card": "#1c2531",
+      "muted-foreground": "#afbed1", "border": "#354253", "input": "#657993",
+      "primary": "#95c0ff", "primary-foreground": "#102640", "ring": "#acd0ff",
+      "secondary": "#293e58", "secondary-foreground": "#c9dfff", "accent": "#304259",
+      "success": "#69dbaf", "warning": "#ffc468", "destructive": "#ff969a",
+      "danger-fill": "#b42332", "danger-foreground": "#ffffff", "switch-off": "#8091a6"
+    }
+  }
+}

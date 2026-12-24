@@ -256,6 +256,11 @@ fn run_ui(
     }
     win32::prepare_window(main.hwnd(), false)?;
     win32::prepare_window(countdown.hwnd(), true)?;
+    for window in [&main, &countdown] {
+        window
+            .set_theme_overrides(Some(ui::THEME))
+            .expect("valid embedded NSH theme");
+    }
     main.load(App::Rust(Root::of::<ui::MainView>()));
     countdown.load(App::Rust(Root::of::<ui::CountdownView>()));
     tray::create_tray(event_tx.clone());
