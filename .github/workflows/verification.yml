@@ -1,0 +1,33 @@
+name: Verification
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: ./scripts/check-tla.ps1
+        shell: pwsh
+
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run Windows regression tests with a disposable key
+        shell: pwsh
+        run: |
+          $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          "AUTO_SHUTDOWN_RADIO_KEY=$key" | Set-Content .env.local
+          cargo test --locked

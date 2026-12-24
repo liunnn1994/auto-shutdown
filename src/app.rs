@@ -35,6 +35,7 @@ pub struct AppModel {
     settings_hint: Option<(String, bool)>,
     /// 生效中的广播设备标识
     saved_server: Option<String>,
+    pending_targets: usize,
     /// 是否正在扫描广播
     scanning: bool,
     /// 最近一次“测试”的结果
@@ -45,6 +46,7 @@ pub struct AppModel {
     hint: Option<(String, bool)>,
     /// 当前打开的倒计时弹窗（None 表示未打开）
     countdown: Option<Countdown>,
+    countdown_id: u64,
     /// 冷却期：在此之前不要再次弹出倒计时（用户点了取消/稍后）
     snooze_until: Option<Instant>,
     /// 下行命令通道（发给心跳监控线程）
@@ -66,6 +68,7 @@ impl AppModel {
             settings,
             settings_hint: None,
             saved_server: None,
+            pending_targets: 0,
             scanning: true,
             test_result: None,
             autostart: {
@@ -83,6 +86,7 @@ impl AppModel {
                 false,
             )),
             countdown: None,
+            countdown_id: 0,
             snooze_until: None,
             cmds,
             #[cfg(test)]
@@ -96,6 +100,11 @@ impl AppModel {
 
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
+            // 同一监控线程按 FIFO 发送结果和切换确认，连续重选同一地址也要等最后一次确认。
+            AppEvent::TargetApplied => self.pending_targets -= 1,
+            AppEvent::HeartbeatOk | AppEvent::HeartbeatUnconfirmed { .. }
+            | AppEvent::HeartbeatLost { .. } | AppEvent::ScanFinished(_)
+                if self.pending_targets != 0 => {}
             AppEvent::HeartbeatOk => self.on_heartbeat_ok(),
             AppEvent::HeartbeatUnconfirmed { detail } => {
                 crate::log_warn!("最新广播认证未确认，界面切换为等待确认: {detail}");
@@ -147,7 +156,12 @@ impl AppModel {
             AppEvent::WindowHidden => {
                 self.test_result = None;
             }
-            AppEvent::ShutdownNow => self.shutdown(),
+            AppEvent::ShutdownNow(id) => {
+                if self.countdown_id == id {
+                    crate::log_info!("收到立即关机按钮事件，倒计时编号 {id}");
+                    self.shutdown();
+                }
+            }
             AppEvent::CountdownAction(choice) => self.on_countdown_choice(choice),
         }
     }
@@ -225,6 +239,8 @@ impl AppModel {
         self.close_countdown();
         self.snooze_until = None;
         self.saved_server = Some(addr.clone());
+        self.scanning = false;
+        self.pending_targets += 1;
         self.status = HeartStatus::Waiting;
         self.lost_detail = None;
         let _ = self
@@ -281,6 +297,7 @@ impl AppModel {
             return;
         }
         self.snooze_until = None;
+        self.countdown_id += 1;
         self.countdown = Some(Countdown::new(
             self.settings.countdown_seconds,
             Instant::now(),
@@ -471,6 +488,7 @@ impl AppModel {
             settings_hint: self.settings_hint.clone(),
             test_result: self.test_result.clone(),
             lost_detail: self.lost_detail.clone(),
+            countdown_id: self.countdown_id,
             remaining: self
                 .countdown
                 .as_ref()
@@ -503,10 +521,15 @@ mod tests {
         assert!(m.countdown.is_some());
         m.handle_event(AppEvent::HeartbeatOk);
         m.tick(Instant::now() + Duration::from_secs(120));
-        m.handle_event(AppEvent::ShutdownNow);
+        m.handle_event(AppEvent::ShutdownNow(m.countdown_id));
         assert!(m.countdown.is_none());
         assert_eq!(m.shutdowns, 0);
         assert_eq!(m.status, HeartStatus::Connected);
+        let stale = AppEvent::ShutdownNow(m.countdown_id);
+        lost(&mut m);
+        m.handle_event(stale);
+        assert!(m.countdown.is_some());
+        assert_eq!(m.shutdowns, 0);
     }
     #[test]
     fn cancel_does_not_reopen_until_next_loss() {
@@ -553,15 +576,37 @@ mod tests {
         assert_eq!(m.status, HeartStatus::Waiting);
     }
     #[test]
+    fn old_results_cannot_arm_or_replace_a_reselected_target() {
+        let (mut m, _rx) = model();
+        for _ in 0..2 {
+            m.handle_event(AppEvent::StartMonitoring("radio://123456".into()));
+        }
+        m.handle_event(AppEvent::ScanFinished(Ok(vec![crate::events::Device {
+            name: "old".into(),
+            addr: "radio://abcdef".into(),
+        }])));
+        m.handle_event(AppEvent::HeartbeatOk);
+        m.handle_event(AppEvent::TargetApplied);
+        m.handle_event(AppEvent::HeartbeatUnconfirmed { detail: "old".into() });
+        lost(&mut m);
+        m.tick(Instant::now() + Duration::from_secs(120));
+        assert_eq!(m.shutdowns, 0);
+        assert_eq!(m.saved_server.as_deref(), Some("radio://123456"));
+        assert_eq!(m.status, HeartStatus::Waiting);
+        m.handle_event(AppEvent::TargetApplied);
+        m.handle_event(AppEvent::HeartbeatOk);
+        assert_eq!(m.status, HeartStatus::Connected);
+    }
+    #[test]
     fn expiry_and_immediate_shutdown_are_once_only() {
         let (mut m, _rx) = model();
         lost(&mut m);
         m.tick(Instant::now() + Duration::from_secs(61));
         m.tick(Instant::now() + Duration::from_secs(62));
-        m.handle_event(AppEvent::ShutdownNow);
+        m.handle_event(AppEvent::ShutdownNow(m.countdown_id));
         assert_eq!(m.shutdowns, 1);
         lost(&mut m);
-        m.handle_event(AppEvent::ShutdownNow);
+        m.handle_event(AppEvent::ShutdownNow(m.countdown_id));
         assert_eq!(m.shutdowns, 2);
     }
     #[test]

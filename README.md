@@ -179,6 +179,17 @@ ASR2 与之前的 ASR1 不兼容，两端必须一起更新。广播 AP 使用�
 
 ## 开发与验证
 
+本地验证 [TLA+ 系统与固件模型](specs/README.md) 只需 PowerShell 7 和 Java 25。
+已用 mise 管理 Java 时，在仓库根目录运行以下命令。首次运行会下载官方 TLC 并验证
+SHA-256，不需要部署密钥、开发板或 Windows SDK。
+
+```powershell
+mise exec -- pwsh -NoProfile -File scripts/check-tla.ps1
+```
+
+每次 push 到 `main` 时，[GitHub Actions](.github/workflows/verification.yml)
+运行同一脚本，并在 Windows 上用临时生成的测试密钥运行 Rust 测试。Java 只用于模型检查。
+
 PC 构建需要 Windows Rust MSVC 工具链和 Visual Studio C++ 构建工具（含
 Windows SDK）。仓库的 `.mise.toml` 固定 Rust 版本；先执行 `mise install`。
 当前程序与固件不需要安装 Node/pnpm 或 Python 心跳服务依赖。

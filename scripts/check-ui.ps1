@@ -145,14 +145,26 @@ Set-Field '失联超时（秒）' '1'
 Set-Field '关机倒计时（秒）' '15'
 Press '保存'
 Find-Control '配置未修改。' | Out-Null
-Set-Field '广播设备标识' 'radio://123456'
-Press '配置'
-Press '配置'
 $addressCondition = [System.Windows.Automation.AndCondition]::new(
     [System.Windows.Automation.PropertyCondition]::new($uia::NameProperty, '广播设备标识'),
     [System.Windows.Automation.PropertyCondition]::new($uia::IsValuePatternAvailableProperty, $true))
-$address = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $addressCondition)
-if ($address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'radio://123456') { throw 'Collapsed configuration lost input' }
+function Wait-DeviceAddress([string]$stage) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        $address = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $addressCondition)
+        if ($address) {
+            $value = $address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($value -eq 'radio://123456') { return }
+        }
+        Start-Sleep -Milliseconds 50
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Device address $stage was '$value'"
+}
+Set-Field '广播设备标识' 'radio://123456'
+Wait-DeviceAddress 'before collapse'
+Press '配置'
+Press '配置'
+Wait-DeviceAddress 'after reopening'
 Press '启动监控'
 Find-Control '等待首次有效心跳' | Out-Null
 Press '测试'

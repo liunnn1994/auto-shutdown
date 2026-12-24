@@ -46,6 +46,8 @@ pub enum AppEvent {
     StartMonitoring(String),
     SaveSettings(String, String),
     ToggleAutostart(bool),
+    /// 监控线程已清空旧目标状态，后续事件属于新目标。
+    TargetApplied,
     /// 收到本轮挑战的有效认证应答
     HeartbeatOk,
     /// 最新一轮认证失败，但尚未达到失联关机阈值
@@ -68,8 +70,8 @@ pub enum AppEvent {
     AutostartChanged(bool),
     /// 主窗口已隐藏到托盘（最小化或关闭按钮触发），UI 可借此清理临时状态
     WindowHidden,
-    /// 倒计时结束 / 用户点击“立即关机”
-    ShutdownNow,
+    /// 用户点击“立即关机”时界面显示的倒计时编号
+    ShutdownNow(u64),
     /// 用户在倒计时弹窗上做出的选择
     CountdownAction(CountdownChoice),
 }

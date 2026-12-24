@@ -116,6 +116,7 @@ async fn run(cmds: &mut UnboundedReceiver<MonitorCommand>, events: &UnboundedSen
                     target = t;
                     discovering = false;
                     liveness = Liveness::default();
+                    let _ = events.unbounded_send(AppEvent::TargetApplied);
                     failures = 0;
                     tick = Box::pin(tokio::time::sleep(std::time::Duration::ZERO));
                 }
@@ -171,6 +172,21 @@ async fn run(cmds: &mut UnboundedReceiver<MonitorCommand>, events: &UnboundedSen
 mod tests {
     use super::*;
     const TIMEOUT: Duration = Duration::from_secs(60);
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn each_target_change_is_acknowledged_before_the_next_scan() {
+        let (tx, mut commands) = futures::channel::mpsc::unbounded();
+        let (events, mut rx) = futures::channel::mpsc::unbounded();
+        for _ in 0..2 {
+            tx.unbounded_send(MonitorCommand::SetTarget(Some("radio://123456".into()))).unwrap();
+        }
+        drop(tx);
+        run(&mut commands, &events, Settings::default()).await;
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::TargetApplied)));
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::TargetApplied)));
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn shutdown_is_armed_only_after_authentication_and_reported_once() {
         let now = Instant::now();

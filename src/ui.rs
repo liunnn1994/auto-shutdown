@@ -29,6 +29,7 @@ pub struct Snapshot {
     pub test_result: Option<Result<String, String>>,
     pub lost_detail: Option<String>,
     pub remaining: Option<u32>,
+    pub countdown_id: u64,
 }
 struct Bridge {
     initial: Snapshot,
@@ -669,8 +670,8 @@ pub fn CountdownView() -> impl IntoElement {
                     .flex_row()
                     .gap(px(8.))
                     .mt(px(8.))
-                    .child(button("立即关机", false, ButtonStyle::Danger, || {
-                        send(AppEvent::ShutdownNow)
+                    .child(button("立即关机", false, ButtonStyle::Danger, move || {
+                        send(AppEvent::ShutdownNow(state.with(|s| s.countdown_id)))
                     }))
                     .child(button("取消关机", false, ButtonStyle::Outline, || {
                         send(AppEvent::CountdownAction(CountdownChoice::Cancel))

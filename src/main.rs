@@ -476,6 +476,8 @@ mod native_tests {
                     assert!(check.success(), "native UI control checks failed: {mode}");
                 };
                 check_ui("Main");
+                // The UI test selects a target without starting the radio worker.
+                send(AppEvent::TargetApplied);
                 send(AppEvent::TestFinished(Err(
                     "hidden-window regression".into()
                 )));
