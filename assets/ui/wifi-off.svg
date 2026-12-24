@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+<defs>
+<mask id="wifi-off-m0" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36">
+<rect x="-6" y="-6" width="36" height="36" fill="#fff"/>
+<path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.75" stroke-linecap="round"/>
+</mask>
+<mask id="wifi-off-m1" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36">
+<rect x="-6" y="-6" width="36" height="36" fill="#fff"/>
+<path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.75" stroke-linecap="round"/>
+</mask>
+<mask id="wifi-off-m2" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36">
+<rect x="-6" y="-6" width="36" height="36" fill="#fff"/>
+<path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.75" stroke-linecap="round"/>
+</mask>
+<mask id="wifi-off-m3" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36">
+<rect x="-6" y="-6" width="36" height="36" fill="#fff"/>
+<path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.75" stroke-linecap="round"/>
+</mask>
+</defs>
+<g mask="url(#wifi-off-m0)">
+<path d="M10.24 20.8A1.76 1.76 0 1 1 13.76 20.8A1.76 1.76 0 1 1 10.24 20.8Z" fill="currentColor"/>
+</g>
+<g mask="url(#wifi-off-m1)">
+<path d="M8.544 16.13A5.81 5.81 0 0 1 15.456 16.13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g mask="url(#wifi-off-m2)">
+<path d="M5.279 11.716A11.3 11.3 0 0 1 18.721 11.716" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g mask="url(#wifi-off-m3)">
+<path d="M2.007 7.295A16.8 16.8 0 0 1 21.993 7.295" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<path d="M4.207 4.207L19.793 19.793" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

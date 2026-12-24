@@ -15,12 +15,10 @@ fn main() {
     std::fs::write(out.join("radio_key.rs"), format!("pub const RADIO_KEY: [u8; 32] = {key:?};\n"))
         .expect("无法生成构建密钥");
 
-    // 图标缺失时给出提示而不中断构建
-    let icon = std::path::Path::new("assets/app.ico");
-    if icon.exists() {
-        println!("cargo:rerun-if-changed=assets/app.ico");
-        if let Err(e) = winresource::WindowsResource::new().set_icon("assets/app.ico").compile() {
-            println!("cargo:warning=嵌入图标失败: {e}");
-        }
-    }
+    // 托盘与可执行文件共用图标资源 1。
+    println!("cargo:rerun-if-changed=assets/app.ico");
+    winresource::WindowsResource::new()
+        .set_icon("assets/app.ico")
+        .compile()
+        .expect("无法嵌入应用与托盘图标");
 }

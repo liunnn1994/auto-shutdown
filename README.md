@@ -20,7 +20,7 @@
 2. 在 Windows x64 上执行 `mise run build`，产物为
    `dist/windows-x64/auto-shutdown.exe`，分发包为 `dist/auto-shutdown-windows-x64.zip`。
    已静态链接 VC 运行库，运行时可单独复制 exe，无需附带运行库 DLL 或 UI 资源。
-   分发 ZIP 同时附带说明和第三方许可。退出旧程序后启动新版。
+   分发 ZIP 同时附带本说明。退出旧程序后启动新版。
 3. 程序自动扫描并认证开发板，未发现时继续重试。可在“设备配置”中重新
    扫描，或输入 `radio://六位芯片ID`（例如 `radio://d86071`），点击“测试”检查
    认证，再点击“启动监控”。测试本身不会切换目标或启动监控。

@@ -76,9 +76,9 @@ fn color(name: &str) -> AdaptiveColor {
     theme().color(name).expect("embedded theme token")
 }
 
+// kubai-icons 0.33.1 的 lineStill 导出，应用与托盘使用 power，许可见 assets/LICENSE-KUBAI。
 const INFO_ICON: &str = include_str!("../assets/ui/info.svg");
 const WARNING_ICON: &str = include_str!("../assets/ui/triangle-alert.svg");
-const CHECK_ICON: &str = include_str!("../assets/ui/circle-check.svg");
 
 #[derive(Clone, Copy)]
 enum ButtonStyle {
@@ -268,22 +268,30 @@ fn editor(
 }
 fn status(status: HeartStatus) -> (&'static str, AdaptiveColor, &'static str) {
     match status {
-        HeartStatus::NotConfigured => ("未启动监控", theme().muted_foreground, INFO_ICON),
+        HeartStatus::NotConfigured => (
+            "未启动监控",
+            theme().muted_foreground,
+            include_str!("../assets/ui/circle-pause.svg"),
+        ),
         HeartStatus::Waiting => (
             "等待首次有效心跳",
             color("warning"),
-            include_str!("../assets/ui/battery-charging.svg"),
+            include_str!("../assets/ui/hourglass.svg"),
         ),
-        HeartStatus::Connected => ("服务在线，心跳正常", color("success"), CHECK_ICON),
+        HeartStatus::Connected => (
+            "服务在线，心跳正常",
+            color("success"),
+            include_str!("../assets/ui/activity.svg"),
+        ),
         HeartStatus::Unconfirmed => (
             "未收到认证应答，正在确认设备状态",
             color("warning"),
-            INFO_ICON,
+            include_str!("../assets/ui/circle-alert.svg"),
         ),
         HeartStatus::Lost => (
             "心跳丢失！服务可能已离线",
             theme().destructive,
-            WARNING_ICON,
+            include_str!("../assets/ui/wifi-off.svg"),
         ),
     }
 }
