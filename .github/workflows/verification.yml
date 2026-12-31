@@ -17,6 +17,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - uses: actions/cache@v6
+        with:
+          path: target/tla/tla2tools-*.jar
+          key: tla-${{ hashFiles('scripts/check-tla.ps1') }}
       - run: ./scripts/check-tla.ps1
         shell: pwsh
 

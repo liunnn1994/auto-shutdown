@@ -1,11 +1,13 @@
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
-$version = '1.8.0'
-$sha256 = '146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89'
+# tlaplus/tlaplus v1.8.0 (209da27) replaces the JAR under the same tag. Pin this build.
+$assetId = '975008454'
+$sha256 = '649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf'
 $cache = New-Item -ItemType Directory -Force -Path "$PSScriptRoot/../target/tla"
-$jar = Join-Path $cache.FullName "tla2tools-$version.jar"
+$jar = Join-Path $cache.FullName "tla2tools-$assetId.jar"
 if (!(Test-Path -LiteralPath $jar)) {
-    Invoke-WebRequest "https://github.com/tlaplus/tlaplus/releases/download/v$version/tla2tools.jar" -OutFile $jar -MaximumRetryCount 2
+    Invoke-WebRequest "https://api.github.com/repos/tlaplus/tlaplus/releases/assets/$assetId" `
+        -Headers @{ Accept = 'application/octet-stream' } -OutFile $jar -MaximumRetryCount 2
 }
 if ((Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash -ne $sha256) {
     throw "TLC SHA-256 mismatch. Check the download and remove $jar before retrying."
