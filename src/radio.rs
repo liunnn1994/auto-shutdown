@@ -83,6 +83,34 @@ struct ScanIe {
     data: [u8; 64],
 }
 
+fn scan_replies<T>(
+    receiver: &Receiver<Notice>,
+    interface: &GUID,
+    deadline: Instant,
+    read: impl FnOnce() -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, String> {
+    loop {
+        match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((guid, true)) if guid == *interface => return read(),
+            Ok((guid, false)) if guid == *interface => {
+                return Err("无线网卡报告扫描失败".into());
+            }
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // 完成通知可能迟到，仍只接受通过本轮挑战认证的新广播。
+                let replies = read()?;
+                if replies.is_empty() {
+                    return Err("等待无线扫描完成超时".into());
+                }
+                #[cfg(not(test))]
+                crate::log_warn!("扫描完成通知超时，读取到本轮认证应答");
+                return Ok(replies);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("无线扫描通知通道已关闭".into()),
+        }
+    }
+}
+
 impl Session {
     fn open() -> Result<Self, String> {
         let mut handle = HANDLE::default();
@@ -162,21 +190,7 @@ impl Session {
                 )
             },
             "发送无线扫描挑战",
-        )?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match self
-                .receiver
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                Ok((guid, true)) if guid == *interface => return Ok(()),
-                Ok((guid, false)) if guid == *interface => {
-                    return Err("无线网卡报告扫描失败".into());
-                }
-                Ok(_) => continue,
-                Err(_) => return Err("等待无线扫描完成超时".into()),
-            }
-        }
+        )
     }
 
     fn replies(
@@ -242,7 +256,7 @@ impl Session {
             }
         }
         crate::log_info!(
-            "无线扫描完成: bss={count} fresh={fresh} ie_bytes={vendor_bytes} authenticated={}",
+            "读取无线广播: bss={count} fresh={fresh} ie_bytes={vendor_bytes} authenticated={}",
             replies.len()
         );
         Ok(replies)
@@ -286,7 +300,12 @@ fn exchange(target: Option<u32>) -> Result<Vec<Sighting>, String> {
                 errors.push(error);
                 break;
             }
-            match session.replies(&interface, &nonce, since) {
+            match scan_replies(
+                &session.receiver,
+                &interface,
+                Instant::now() + Duration::from_secs(5),
+                || session.replies(&interface, &nonce, since),
+            ) {
                 Ok(replies) => {
                     successful_scans += 1;
                     for sighting in replies {
@@ -358,6 +377,19 @@ pub fn heartbeat(target: &str) -> Result<Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_notification_still_checks_for_authenticated_replies() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let interface = GUID::zeroed();
+        let scan = |replies: Vec<u32>| scan_replies(&rx, &interface, Instant::now(), || Ok(replies));
+        assert_eq!(scan(vec![42]), Ok(vec![42]));
+        assert_eq!(scan(vec![]), Err("等待无线扫描完成超时".into()));
+        tx.send((interface, false)).unwrap();
+        assert!(scan(vec![42]).is_err());
+        tx.send((interface, true)).unwrap();
+        assert_eq!(scan(vec![]), Ok(vec![]));
+    }
+
     #[test]
     fn bounds_checks_untrusted_ie_offsets() {
         let bytes = vec![0u8; 512];
